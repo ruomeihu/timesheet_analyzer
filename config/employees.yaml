@@ -11,6 +11,12 @@
 # - responsibilities: 岗位职责列表
 # - leaves: 请假记录（可选）
 # - offboard_date: 离职生效日（可选），该日所属 ISO 周及之后周报中完全不出现
+# - offboard_label: 侧边栏对离职员工显示的类型文案（可选，缺省「离职」；调岗等场景用）
+# - standard_hours_history: 历史标准工时（可选）。报告周早于 before 所在 ISO 周时用 hours，
+#     之后用 standard_hours；多条按 before 从早到晚排列，取第一条命中的
+# - rd_split_from: 研发项目剥离起始日（可选），该日所属 ISO 周起，此人在 rd_split 关键词项目上
+#     的工时移出部门统计（总工时/项目/达成率/AI 都不含），在周报「研发项目」段单独展示
+# ============================================
 # ============================================
 
 # 部门信息
@@ -35,6 +41,13 @@ defaults:
     model: "claude-sonnet-4-6"
     max_tokens: 16384   # Sonnet 4.6 输出比 Sonnet 4 详细约 3 倍，8192 会截断导致 JSON 不完整
     effort: "medium"    # 4.6 默认 effort=high 篇幅过长，medium 收敛篇幅 + 降本提速
+
+# 研发项目剥离规则：配合员工的 rd_split_from 使用
+# 只剥离配置了 rd_split_from 的成员；其他成员在该项目上的工时仍计入部门（战略项目）
+rd_split:
+  project_name: "AgeLens 研发项目"
+  keywords:            # 项目名包含任一关键词即匹配（实际项目名「研究院 · 生理年龄评估 AgeLens · 公司孵化」）
+    - "AgeLens"
 
 # 项目分类参考（辅助 AI 分析）
 project_categories:
@@ -63,7 +76,11 @@ employees:
   - name_cn: "胡若玫"
     name_en: "Iris Hu"
     type: "全职"
-    standard_hours: 40
+    standard_hours: 20            # 部门标准工时（另 20h 划归 AgeLens 研发项目）
+    standard_hours_history:
+      - before: "2026-12-07"
+        hours: 40
+    rd_split_from: "2026-12-07"   # W50 起其 AgeLens 工时剥离出部门统计
     department: "数据平台部"
     position: "副院长&秘书长"
     responsibilities:
@@ -86,7 +103,11 @@ employees:
   - name_cn: "魏超"
     name_en: "Weichao"
     type: "全职"
-    standard_hours: 40
+    standard_hours: 36            # 部门标准工时（另 4h 划归 AgeLens 研发项目）
+    standard_hours_history:
+      - before: "2026-12-07"
+        hours: 40
+    rd_split_from: "2026-12-07"   # W50 起其 AgeLens 工时剥离出部门统计
     department: "数据平台部"
     position: "项目经理"
     responsibilities:
@@ -224,6 +245,8 @@ employees:
       - "模型评估与优化"
       - "算法应用落地与技术研究"
     onboard_date: "2026-10-19"
+    offboard_date: "2026-12-07"   # W50 起调岗至 AgeLens 研发项目，不再填 timesheet、不纳入部门统计
+    offboard_label: "调岗·AgeLens"
   - name_cn: "聂鑫"
     name_en: "xin nie"
     type: "兼职"

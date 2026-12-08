@@ -863,7 +863,7 @@ with st.sidebar:
             {
                 '姓名': e.get('name_cn', ''),
                 '英文名': e.get('name_en', ''),
-                '类型': '离职' if _is_departed(e) else e.get('type', ''),
+                '类型': (e.get('offboard_label') or '离职') if _is_departed(e) else e.get('type', ''),
                 '职位': e.get('position', e.get('description', '')),
                 '标准工时': e.get('standard_hours', 'N/A'),
                 '_departed': _is_departed(e),
@@ -1050,7 +1050,9 @@ consider_leaves = st.session_state.analysis_params['consider_leaves']
 # ============================================
 # 分析
 # ============================================
-analyzer = TimesheetAnalyzer(df)
+# df 为部门口径；meta['rd_df'] 是被剥离出部门统计的研发项目工时（旧缓存可能没有该键）
+analyzer = TimesheetAnalyzer(df, rd_df=(meta or {}).get('rd_df'))
+rd_summary = analyzer.get_rd_summary("本周")
 
 # 优先从 sidecar 复用上次的 AI 深度分析结果 (同 ISO 周匹配),避免重复调 Claude API
 if ai_enabled and 'ai_insights' not in st.session_state:
@@ -1293,6 +1295,21 @@ with tab2:
             st.metric("平均工时/项目", f"{_avg_h} h")
         with pc4:
             st.metric("多人协作项目", f"{_collab_cnt} 个")
+
+        # 研发项目剥离工时（不计入上方及下方的部门统计）
+        if rd_summary:
+            st.markdown(
+                f"#### 🧪 {rd_summary['project_name']} · 剥离工时 {rd_summary['total_hours']} h"
+            )
+            st.caption("以下成员在该项目上的工时单独统计，不计入本页总工时、项目排名、属性分布及个人达成率。")
+            st.dataframe(
+                pd.DataFrame([
+                    {'成员': m['name'], '剥离工时': f"{m['hours']}h"}
+                    for m in rd_summary['members']
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
 
         st.divider()
 
@@ -1773,7 +1790,8 @@ with tab6:
         next_week_members=next_members,
         next_week_projects=next_projects,
         ai_insights=ai_insights,
-        df=df
+        df=df,
+        rd_summary=rd_summary
     )
 
     # 报告预览卡片 (默认收起,需要时点开)
@@ -1913,6 +1931,7 @@ with tab6:
                             reference_date=reference_date,
                             output_dir="reports",
                             source="streamlit_manual",
+                            rd_summary=rd_summary,
                         )
                     except Exception as _e:
                         st.error(f"流水线异常: {_e}")

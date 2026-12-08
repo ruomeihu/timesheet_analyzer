@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from config import get_employees_config
 from src.holiday_helper import HolidayHelper, get_week_standard_hours
-from src.preprocessor import get_employee_leaves
+from src.preprocessor import get_employee_leaves, summarize_rd_split
 
 
 @dataclass
@@ -57,16 +57,19 @@ class TimesheetAnalyzer:
     - 趋势分析
     """
     
-    def __init__(self, df: pd.DataFrame):
+    def __init__(self, df: pd.DataFrame, rd_df: Optional[pd.DataFrame] = None):
         """
         初始化分析器
         
         Parameters
         ----------
         df : pd.DataFrame
-            预处理后的工时数据
+            预处理后的工时数据（部门口径，已剥离研发项目工时）
+        rd_df : pd.DataFrame, optional
+            被剥离的研发项目工时行（preprocess_data 返回的 meta['rd_df']）
         """
         self.df = df
+        self.rd_df = rd_df
         self.config = get_employees_config()
         self.defaults = self.config.get('defaults', {})
         self.holiday_helper = HolidayHelper()
@@ -394,6 +397,10 @@ class TimesheetAnalyzer:
 
         return insights
 
+    def get_rd_summary(self, period: str = "本周") -> Optional[Dict]:
+        """被剥离的研发项目工时汇总（不计入部门统计），无数据时 None"""
+        return summarize_rd_split(self.rd_df, period)
+
     def generate_ai_insights(
         self,
         period: str = "本周",
@@ -433,7 +440,8 @@ class TimesheetAnalyzer:
             member_results=member_results,
             project_results=project_results,
             summary=summary,
-            period=period
+            period=period,
+            rd_summary=self.get_rd_summary(period)
         )
 
     def generate_quick_scan(self, period: str = "本周"):

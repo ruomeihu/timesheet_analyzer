@@ -151,8 +151,9 @@ def run_analysis(input_path: str, reference_date: str, output_dir: str) -> dict:
         df_raw = load_timesheet(input_path)
         df, meta = preprocess_data(df_raw, ref_date)
 
-        # 分析（只传 df）
-        analyzer = TimesheetAnalyzer(df)
+        # 分析（df 为部门口径；被剥离的研发项目工时单独汇总）
+        analyzer = TimesheetAnalyzer(df, rd_df=meta.get("rd_df"))
+        rd_summary = analyzer.get_rd_summary("本周")
         summary = analyzer.get_summary("本周")
         member_results = analyzer.analyze_members("本周")
         project_results = analyzer.analyze_projects("本周")
@@ -173,7 +174,8 @@ def run_analysis(input_path: str, reference_date: str, output_dir: str) -> dict:
                     member_results=member_results,
                     project_results=project_results,
                     summary=summary,
-                    period="本周"
+                    period="本周",
+                    rd_summary=rd_summary,
                 )
                 elapsed = time.time() - start
                 print(f"✅ AI 分析完成, 耗时 {elapsed:.1f}s")
@@ -201,6 +203,7 @@ def run_analysis(input_path: str, reference_date: str, output_dir: str) -> dict:
             reference_date=ref_date,
             output_dir=output_dir,
             source="ci",
+            rd_summary=rd_summary,
         )
 
         print(f"✅ 报告已保存: {artifacts['report_path']}")

@@ -114,7 +114,7 @@ def main():
     
     # 3. 分析
     print("📊 开始分析...")
-    analyzer = TimesheetAnalyzer(df)
+    analyzer = TimesheetAnalyzer(df, rd_df=meta.get('rd_df'))
     
     # 本周分析
     df_current = filter_by_period(df, "本周")
@@ -173,7 +173,8 @@ def main():
         next_week_summary=next_summary,
         next_week_members=next_members,
         next_week_projects=next_projects,
-        df=df
+        df=df,
+        rd_summary=analyzer.get_rd_summary("本周")
     )
     
     report_path = output_dir / f"report_{reference_date.strftime('%Y%m%d')}.md"

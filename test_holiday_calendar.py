@@ -21,7 +21,8 @@ import os
 import subprocess
 import sys
 import tempfile
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from unittest.mock import patch
 
@@ -78,12 +79,47 @@ def test_leave_counts_workdays_only():
 
 
 def test_gate_reminder():
-    assert should_run("reminder", date(2026, 9, 24))[0] is True
-    assert should_run("reminder", date(2026, 9, 25))[0] is False   # 中秋
-    assert should_run("reminder", date(2026, 9, 18))[0] is False   # 调休周周五不是最后工作日
-    assert should_run("reminder", date(2026, 9, 20))[0] is True
-    assert should_run("reminder", date(2026, 10, 10))[0] is True   # 调休周六
+    with tempfile.TemporaryDirectory() as tmp:
+        state = Path(tmp)
+        gate = lambda d: should_run("reminder", d, state_dir=state)[0]
+        assert gate(date(2026, 9, 24)) is True
+        assert gate(date(2026, 9, 25)) is False   # 中秋
+        assert gate(date(2026, 9, 18)) is False   # 调休周周五不是最后工作日
+        assert gate(date(2026, 9, 20)) is True
+        assert gate(date(2026, 10, 10)) is True   # 调休周六
+
     print("✅ schedule_gate reminder")
+
+
+def test_gate_reminder_window_and_marker():
+    """提醒发送时间窗 + 「本周已提醒」幂等标记（2026-12-04 W49 重复发送回归）。"""
+    from schedule_gate import reminder_state_path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        state = Path(tmp)
+        d = date(2026, 12, 4)  # W49 周五，最后工作日
+        bj = ZoneInfo("Asia/Shanghai")
+        ok = datetime(2026, 12, 4, 6, 57, tzinfo=bj)
+        late = datetime(2026, 12, 4, 20, 11, tzinfo=bj)
+
+        # 时间窗：05:00–12:00 内发，迟到到晚上跳过
+        assert should_run("reminder", d, now=ok, state_dir=state)[0] is True
+        assert should_run("reminder", d, now=late, state_dir=state)[0] is False
+        assert should_run("reminder", d, now=datetime(2026, 12, 4, 4, 59, tzinfo=bj), state_dir=state)[0] is False
+        assert should_run("reminder", d, now=datetime(2026, 12, 4, 12, 0, tzinfo=bj), state_dir=state)[0] is True
+
+        # 幂等标记：本周已发过 → 同日再跑（哪怕在窗口内）也跳过
+        marker = reminder_state_path(state)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('{"isoWeek": "2026W49"}', encoding="utf-8")
+        assert should_run("reminder", d, now=ok, state_dir=state)[0] is False
+        # 标记按 ISO 周隔离：下一周不受影响
+        assert should_run("reminder", date(2026, 12, 11), now=ok.replace(day=11), state_dir=state)[0] is True
+        # 单文件覆盖写：--mark-sent 后同周跳过、下一周恢复
+        marker.write_text("损坏内容", encoding="utf-8")
+        assert should_run("reminder", d, now=ok, state_dir=state)[0] is True
+
+    print("✅ reminder 时间窗 + 幂等标记")
 
 
 def test_gate_report():
@@ -133,6 +169,7 @@ if __name__ == "__main__":
     test_last_workday_of_week()
     test_leave_counts_workdays_only()
     test_gate_reminder()
+    test_gate_reminder_window_and_marker()
     test_gate_report()
     test_gate_runs_with_only_pyyaml()
     print("\n全部通过")

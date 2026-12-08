@@ -7,6 +7,14 @@ on:
     - cron: '0 0 * * *'
   workflow_dispatch:       # 支持手动触发（跳过门控）
 
+permissions:
+  contents: write          # 发送成功后提交 state/reminder_YYYYWW.json（本周已提醒标记）
+
+# 串行化：两个 run 并发时，后一个会在前一个推完标记后再跑门控，不会重复发送
+concurrency:
+  group: dingtalk-reminder
+  cancel-in-progress: false
+
 jobs:
   notify:
     runs-on: ubuntu-latest
@@ -37,3 +45,24 @@ jobs:
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
           DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
         run: python dingtalk_reminder.py
+
+      # 幂等标记：GitHub schedule 偶发延迟十几小时，两个 cron 日的 run 可能落在同一个
+      # 北京日期（2026-12-04 W49 重复发送踩坑）。标记提交回仓库，同日/同周后续 run 门控即跳过。
+      - name: Record reminder sent
+        if: steps.gate.outputs.should_run == 'true'
+        run: |
+          python schedule_gate.py reminder --mark-sent
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          for i in 1 2 3; do
+            git add state/
+            git diff --cached --quiet || git commit -m "chore: 记录 $(date -u +%Y-%m-%d) 工时提醒已发送"
+            if git pull --rebase --autostash origin main && git push; then
+              echo "✅ 提醒标记已提交"
+              exit 0
+            fi
+            echo "第 $i 次推送失败，重试…"
+            sleep 5
+          done
+          echo "⚠️ 提醒标记提交失败（本周提醒可能重复），请手动检查"
+          exit 1

@@ -134,7 +134,8 @@ def generate_markdown_report(
     next_week_members: Optional[List] = None,
     next_week_projects: Optional[List] = None,
     ai_insights=None,
-    df=None
+    df=None,
+    rd_summary: Optional[Dict] = None
 ) -> str:
     """
     生成 Markdown 格式的分析报告（13 页分页，适配 Gamma PPT）
@@ -159,6 +160,8 @@ def generate_markdown_report(
         AI 深度分析结果
     df : pd.DataFrame, optional
         预处理后的工时 DataFrame，用于生成项目细化分析
+    rd_summary : Dict, optional
+        剥离出部门统计的研发项目工时汇总 {project_name, total_hours, members}
 
     Returns
     -------
@@ -193,6 +196,11 @@ def generate_markdown_report(
     page2.append(f"- **工作天数：** {summary['working_days']} 天")
     page2.append(f"- **涉及项目：** {summary['project_count']} 个")
     page2.append(f"- **团队规模：** {summary['member_count']} 人")
+    if rd_summary:
+        page2.append(
+            f"- **另：** {rd_summary['project_name']}剥离工时 {rd_summary['total_hours']} 小时"
+            f"（不计入以上统计）"
+        )
     page2.append("")
 
     if ai_insights and ai_insights.executive_summary:
@@ -260,6 +268,20 @@ def generate_markdown_report(
             for attr, hours in sorted(attr_groups.items(), key=lambda x: x[1], reverse=True):
                 pct = hours / total * 100 if total > 0 else 0
                 page4.append(f"| {attr} | {hours:.1f}h | {pct:.1f}% |")
+
+    if rd_summary:
+        page4.append("")
+        page4.append(f"### 🧪 {rd_summary['project_name']}（剥离工时，不计入部门统计）")
+        page4.append("")
+        page4.append(
+            f"本周共 {rd_summary['total_hours']}h，以下成员的该项目工时单独统计，"
+            f"不计入上方总工时、项目排名、属性分布及个人达成率。"
+        )
+        page4.append("")
+        page4.append("| 成员 | 剥离工时 |")
+        page4.append("|------|----------|")
+        for m in rd_summary.get('members', []):
+            page4.append(f"| {m['name']} | {m['hours']}h |")
     pages.append("\n".join(page4))
 
     # ===== 第 5-7 页：TOP 项目明细 + 未立项分析 =====

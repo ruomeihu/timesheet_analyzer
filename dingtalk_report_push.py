@@ -117,6 +117,16 @@ def build_success_markdown(sidecar: dict, week_num: int) -> str:
             top3_lines = "_本周暂无项目工时数据_"
         breakdown_section = "**项目工时 Top 3**（看资源去向，不是比谁忙）:\n" + top3_lines
 
+    # 研发项目剥离：可选字段，缺失/0 工时时不显示（不触发兜底）
+    rd = stats.get("rdSplit")
+    if rd and rd.get("totalHours"):
+        members = "、".join(f"{m['name']} {m['hours']}h" for m in rd.get("members") or [])
+        detail = f"（{members}）" if members else ""
+        breakdown_section += (
+            f"\n\n🧪 另有 {rd.get('projectName', '研发项目')} **{rd['totalHours']} 小时**"
+            f"{detail}，单独统计，不计入以上数据。"
+        )
+
     # 下周工作计划：仅总工时 + 涉及项目数；老 sidecar 无该字段则整段省略
     next_week_section = ""
     if next_week:

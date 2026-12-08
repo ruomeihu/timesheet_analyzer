@@ -53,6 +53,7 @@ def _compute_week_stats(
     project_results: list,
     reference_date: date,
     next_week_summary: Optional[dict] = None,
+    rd_summary: Optional[dict] = None,
 ) -> dict:
     total_hours = summary.get("total_hours", 0) or 0
     project_count = summary.get("project_count", 0) or 0
@@ -92,6 +93,16 @@ def _compute_week_stats(
         "unalignedHours": unaligned_hours,
         "unalignedPct": unaligned_pct,
         "nextWeek": next_week,
+        # 剥离出部门统计的研发项目工时（可选字段，无剥离时为 null；不计入 totalHours 等）
+        "rdSplit": (
+            {
+                "projectName": rd_summary["project_name"],
+                "totalHours": rd_summary["total_hours"],
+                "members": rd_summary["members"],
+            }
+            if rd_summary
+            else None
+        ),
     }
 
 
@@ -110,6 +121,7 @@ def render_report_artifacts(
     output_dir: str,
     call_gamma: bool = True,
     source: str = "ci",
+    rd_summary: Optional[dict] = None,
 ) -> dict:
     """生成本周的全套报告产物,覆盖 reports/report_YYYYMMDD.{md,png,json,pdf}。
 
@@ -130,6 +142,8 @@ def render_report_artifacts(
         测试场景可置 False。
     source : str
         sidecar JSON 里的 source 字段, "ci" 或 "streamlit_manual"。
+    rd_summary : dict | None
+        被剥离出部门统计的研发项目工时汇总 (TimesheetAnalyzer.get_rd_summary)。
 
     Returns
     -------
@@ -164,6 +178,7 @@ def render_report_artifacts(
         next_week_projects=next_week_projects,
         ai_insights=ai_insights,
         df=df,
+        rd_summary=rd_summary,
     )
     save_report(report_content, Path(report_path))
 
@@ -205,7 +220,7 @@ def render_report_artifacts(
             ai_payload = None
 
     week_stats = _compute_week_stats(
-        summary, project_results, reference_date, next_week_summary
+        summary, project_results, reference_date, next_week_summary, rd_summary
     )
 
     with open(sidecar_path, "w", encoding="utf-8") as f:

@@ -9,7 +9,7 @@ import re
 import json
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, asdict, field
-from datetime import date
+from datetime import date, datetime, timedelta
 import pandas as pd
 
 try:
@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from config import get_employees_config
 from src.holiday_helper import get_helper as get_holiday_helper
+from src.preprocessor import resolve_standard_hours, get_rd_split_config
 
 
 @dataclass
@@ -235,7 +236,8 @@ class AIAnalyzer:
         member_results: List,
         project_results: List,
         summary: Dict,
-        period: str = "本周"
+        period: str = "本周",
+        rd_summary: Optional[Dict] = None
     ) -> AIInsightResult:
         """
         执行 AI 深度分析
@@ -252,6 +254,8 @@ class AIAnalyzer:
             周期汇总信息
         period : str
             分析周期
+        rd_summary : Dict, optional
+            被剥离的研发项目工时汇总（TimesheetAnalyzer.get_rd_summary），不计入部门统计
 
         Returns
         -------
@@ -260,7 +264,7 @@ class AIAnalyzer:
         """
         # 1. 准备分析数据
         analysis_data = self._prepare_analysis_data(
-            df, member_results, project_results, summary, period
+            df, member_results, project_results, summary, period, rd_summary
         )
 
         # 2. 构建 Prompt
@@ -281,7 +285,8 @@ class AIAnalyzer:
         member_results: List,
         project_results: List,
         summary: Dict,
-        period: str
+        period: str,
+        rd_summary: Optional[Dict] = None
     ) -> Dict:
         """准备传递给 LLM 的分析数据"""
 
@@ -289,9 +294,19 @@ class AIAnalyzer:
         employees = self.config.get('employees', [])
         department_info = self.config.get('department', {})
 
-        # 构建员工详情
+        df_period = df[df['周期类型'] == period].copy()
+        week_monday = None
+        if len(df_period) > 0 and '日期_date' in df_period.columns:
+            sample = df_period['日期_date'].iloc[0]
+            week_monday = sample - timedelta(days=sample.weekday())
+        rd_cfg = get_rd_split_config()
+
+        # 构建员工详情（剔除分析周已离职/调岗的人，避免 AI 误报其「无工时」）
         employee_details = []
         for emp in employees:
+            off = self._parse_date(emp.get('offboard_date'))
+            if off and week_monday and off <= week_monday + timedelta(days=6):
+                continue
             emp_data = {
                 'name': emp.get('name_cn'),
                 'position': emp.get('position', emp.get('description', '')),
@@ -299,6 +314,14 @@ class AIAnalyzer:
                 'responsibilities': emp.get('responsibilities', []),
                 'onboard_date': emp.get('onboard_date'),
             }
+            rd_from = self._parse_date(emp.get('rd_split_from'))
+            if rd_from and week_monday and week_monday >= rd_from - timedelta(days=rd_from.weekday()):
+                std = resolve_standard_hours(emp, week_monday)
+                emp_data['rd_split_note'] = (
+                    f"自 {rd_from.isoformat()} 所在周起，其「{rd_cfg['project_name']}」工时已剥离出部门统计、"
+                    f"不在本数据中；部门周标准工时调整为 {std}h（满周口径，本周实际以 member_stats.standard_hours 为准），"
+                    f"低于 40h 是岗位分摊所致，不是兼职或工时不足"
+                )
             employee_details.append(emp_data)
 
         # 成员工时统计
@@ -331,7 +354,6 @@ class AIAnalyzer:
             })
 
         # 本周工作日历（调休/法定假日），供 LLM 判定加班与缺勤
-        df_period = df[df['周期类型'] == period].copy()
         holiday_helper = get_holiday_helper()
         work_calendar = self._build_work_calendar(df_period, holiday_helper)
 
@@ -373,8 +395,18 @@ class AIAnalyzer:
             'raw_entries': raw_entries,
             'fragmentation': fragmentation_data,
             'project_categories': self.config.get('project_categories', {}),
-            'work_calendar': work_calendar
+            'work_calendar': work_calendar,
+            'rd_split': rd_summary
         }
+
+    @staticmethod
+    def _parse_date(raw) -> Optional[date]:
+        if not raw:
+            return None
+        try:
+            return datetime.strptime(str(raw), '%Y-%m-%d').date()
+        except (ValueError, TypeError):
+            return None
 
     def _build_work_calendar(self, df_period: pd.DataFrame, holiday_helper) -> Optional[Dict]:
         """构建分析周的工作日历（与 analyzer.py 一致：取 period 数据所在 ISO 周）"""
@@ -518,6 +550,16 @@ class AIAnalyzer:
 4. 「本周工作日历」中标注**尚未到来**的日期，缺少工时记录不代表缺勤
 5. 判断个人工时高低一律以 `member_stats` 中的 `standard_hours` 和 `achievement_rate` 为准——它们已按本周工作日数、请假、入职日期调整过；**不要按「每周 40 小时 / 5 天」推算**
 
+## 研发项目剥离规则（必须遵守）
+
+部分成员有一部分岗位工时划归公司孵化的研发项目（见用户提示「研发项目剥离」段落和 `employee_profiles` 中的 `rd_split_note`）：
+
+1. 这些成员在该研发项目上的工时**已从本数据中剥离**（不在 member_stats / project_stats / 原始条目里），数据中看不到不代表没有投入，**不要据此判断其投入下降、工时不足或缺勤**
+2. 他们的 `standard_hours` 已按新的部门分摊口径调整（低于 40h），**不要因此视为兼职、按需或工时异常**，高低仍以 `achievement_rate` 判断
+3. 部门数据中同名研发项目的工时只包含**其他未剥离成员**的投入；评价战略投入、重点项目资源时要说明这一口径，可结合「研发项目剥离」段落描述该项目的完整投入，但剥离工时**不计入**部门总工时和各项占比
+4. `employee_profiles` 只包含本周在岗成员；已离职或调岗离开本部门统计的人员不在名单和数据中，不要提及其缺勤或无工时
+5. 如需评价这些成员的**总负荷**（部门工时 + 剥离工时），只能对比本周全职标准工时（「本周工作日历」中的全职标准工时），并沿用同一套阈值：超过 120% 才算超负荷，快速扫视的异常值仍是 <75% 或 >150%；**在阈值内不得列为异常、高风险或「明显超出正常负荷」**，最多作为背景信息提及
+
 请特别关注 `project_content` 字段，它提供了比项目名称更具体的内容信息，有助于判断工作的战略价值、工作性质和资源分配合理性。
 
 ## 分析原则
@@ -574,10 +616,24 @@ class AIAnalyzer:
 ## 项目分类参考
 {json.dumps(data['project_categories'], ensure_ascii=False, indent=2)}
 
+{self._format_rd_split(data.get('rd_split'))}
+
 ## 原始工时条目{entries_note}
 {json.dumps(raw_entries, ensure_ascii=False, indent=2)}
 
 请根据以上数据，按照系统提示中的分析框架进行深度分析，并以 JSON 格式输出结果。"""
+
+    @staticmethod
+    def _format_rd_split(rd: Optional[Dict]) -> str:
+        """把研发项目剥离汇总渲染成 user prompt 段落"""
+        if not rd:
+            return "## 研发项目剥离（不计入部门统计）\n本周无剥离工时。"
+        members = "、".join(f"{m['name']} {m['hours']}h" for m in rd.get('members', []))
+        return (
+            "## 研发项目剥离（不计入部门统计）\n"
+            f"- 「{rd['project_name']}」本周剥离工时 **{rd['total_hours']} 小时**：{members}\n"
+            "- 以上工时**不包含**在上文的团队概览、成员工时统计、项目投入统计和原始条目中"
+        )
 
     @staticmethod
     def _format_work_calendar(calendar: Optional[Dict]) -> str:

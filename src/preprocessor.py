@@ -59,14 +59,19 @@ def preprocess_data(
 
     # 5. 添加员工配置信息
     df = _add_employee_info(df)
-    
+
+    # 6. 研发项目剥离：配置了 rd_split_from 的成员，其研发项目工时移出部门统计
+    df, rd_df = _split_rd_rows(df)
+
     # 生成元信息
     meta = {
         'reference_date': reference_date,
         'date_range': (df['日期_date'].min(), df['日期_date'].max()),
         'total_records': len(df),
         'unique_members': df['成员_中文'].nunique(),
-        'unique_projects': df['项目名称_清理'].nunique()
+        'unique_projects': df['项目名称_清理'].nunique(),
+        # 被剥离的研发项目工时行（列结构与 df 相同），供周报/前端/AI 单独展示
+        'rd_df': rd_df,
     }
     
     return df, meta
@@ -232,6 +237,107 @@ def _filter_departed_members(df: pd.DataFrame, reference_date: date) -> pd.DataF
     return df[~df['成员_中文'].isin(departed)].copy()
 
 
+def _week_monday(d: date) -> date:
+    return d - timedelta(days=d.weekday())
+
+
+def _parse_date(raw) -> Optional[date]:
+    if not raw:
+        return None
+    try:
+        return datetime.strptime(str(raw), '%Y-%m-%d').date()
+    except (ValueError, TypeError):
+        return None
+
+
+def resolve_standard_hours(emp: Dict, row_date: date) -> Optional[float]:
+    """按 row_date 所属 ISO 周取员工的标准工时。
+
+    standard_hours_history 每条 {before, hours}：row_date 所在周的周一早于
+    before 所在周的周一时用该条 hours（多条取第一条命中的，按 before 从早到晚写）；
+    都不命中则用当前 standard_hours。用于标准工时调整后，往期周仍按旧口径计算。
+    """
+    row_monday = _week_monday(row_date)
+    for item in emp.get('standard_hours_history') or []:
+        before = _parse_date(item.get('before'))
+        if before and row_monday < _week_monday(before):
+            return item.get('hours')
+    return emp.get('standard_hours')
+
+
+def get_rd_split_config() -> Dict:
+    """研发项目剥离规则：{project_name, keywords}，未配置时 keywords 为空。"""
+    cfg = get_employees_config().get('rd_split') or {}
+    return {
+        'project_name': cfg.get('project_name', '研发项目'),
+        'keywords': [k for k in (cfg.get('keywords') or []) if k],
+    }
+
+
+def _split_rd_rows(df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """把研发项目工时从部门数据中剥离。
+
+    仅对配置了 rd_split_from 的成员生效：行日期所在 ISO 周 >= rd_split_from 所在周，
+    且项目名包含 rd_split.keywords 任一关键词 → 移入 rd_df。其他成员在同一项目上的
+    工时仍留在部门数据中（算部门战略项目）。
+
+    Returns
+    -------
+    (dept_df, rd_df)：rd_df 列结构与 df 相同，可能为空。
+    """
+    empty = df.iloc[0:0].copy()
+    keywords = get_rd_split_config()['keywords']
+    if not keywords or len(df) == 0:
+        return df, empty
+
+    # name_cn -> 生效周周一
+    split_from = {}
+    for emp in get_employees_config().get('employees', []):
+        d = _parse_date(emp.get('rd_split_from'))
+        if d:
+            split_from[emp.get('name_cn', '')] = _week_monday(d)
+    if not split_from:
+        return df, empty
+
+    def is_rd(row) -> bool:
+        start = split_from.get(row['成员_中文'])
+        if start is None or _week_monday(row['日期_date']) < start:
+            return False
+        name = str(row['项目名称_清理'])
+        return any(kw in name for kw in keywords)
+
+    mask = df.apply(is_rd, axis=1).astype(bool)
+    if not mask.any():
+        return df, empty
+
+    rd_df = df[mask].copy()
+    print(f"🧪 研发项目剥离：{len(rd_df)} 条 / {rd_df['工时 h'].sum():g}h 移出部门统计"
+          f"（{'、'.join(sorted(rd_df['成员_中文'].unique()))}）")
+    return df[~mask].copy(), rd_df
+
+
+def summarize_rd_split(rd_df: Optional[pd.DataFrame], period: str = "本周") -> Optional[Dict]:
+    """汇总某周期被剥离的研发项目工时。
+
+    Returns
+    -------
+    {project_name, total_hours, members: [{name, hours}]}（按工时降序）；无数据时 None
+    """
+    if rd_df is None or len(rd_df) == 0 or '周期类型' not in rd_df.columns:
+        return None
+    sub = rd_df[rd_df['周期类型'] == period]
+    if len(sub) == 0:
+        return None
+    by_member = sub.groupby('成员_中文')['工时 h'].sum().sort_values(ascending=False)
+    return {
+        'project_name': get_rd_split_config()['project_name'],
+        'total_hours': round(float(sub['工时 h'].sum()), 1),
+        'members': [
+            {'name': name, 'hours': round(float(h), 1)} for name, h in by_member.items()
+        ],
+    }
+
+
 def _add_employee_info(df: pd.DataFrame) -> pd.DataFrame:
     """添加员工配置信息"""
     config = get_employees_config()
@@ -239,8 +345,10 @@ def _add_employee_info(df: pd.DataFrame) -> pd.DataFrame:
     
     # 创建员工信息映射
     emp_info = {}
+    emp_raw = {}
     for emp in config.get('employees', []):
         name_cn = emp.get('name_cn', '')
+        emp_raw[name_cn] = emp
         emp_info[name_cn] = {
             'type': emp.get('type', '按需'),
             'standard_hours': emp.get('standard_hours'),
@@ -252,8 +360,10 @@ def _add_employee_info(df: pd.DataFrame) -> pd.DataFrame:
     def get_emp_type(name: str) -> str:
         return emp_info.get(name, {}).get('type', '按需')
     
-    def get_standard_hours(name: str) -> Optional[float]:
-        return emp_info.get(name, {}).get('standard_hours')
+    def get_standard_hours(row) -> Optional[float]:
+        # 按行所在 ISO 周取值（standard_hours_history），同一周内一致
+        emp = emp_raw.get(row['成员_中文'])
+        return resolve_standard_hours(emp, row['日期_date']) if emp else None
     
     def get_department(name: str) -> str:
         return emp_info.get(name, {}).get('department', '')
@@ -262,7 +372,9 @@ def _add_employee_info(df: pd.DataFrame) -> pd.DataFrame:
         return emp_info.get(name, {}).get('onboard_date')
 
     df['员工类型'] = df['成员_中文'].apply(get_emp_type)
-    df['标准工时'] = df['成员_中文'].apply(get_standard_hours)
+    df['标准工时'] = (
+        df.apply(get_standard_hours, axis=1) if len(df) else pd.Series(dtype=float)
+    )
     df['部门'] = df['成员_中文'].apply(get_department)
     df['入职日期'] = df['成员_中文'].apply(get_onboard_date)
 

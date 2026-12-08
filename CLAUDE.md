@@ -31,6 +31,7 @@ python test_spring_festival_weeks.py          # 节假日逻辑测试
 python test_github_sync.py                    # 请假 GitHub 同步测试（mock，无需 token）
 python test_holiday_calendar.py               # 节假日日历 + 请假工作日计数 + 定时门控测试（含仅 pyyaml 环境回归）
 python test_dingtalk_report_push.py           # 钉钉推送分支选择（完整/兜底/门控告警，不发网络请求）
+python test_rd_split.py                       # 研发项目剥离 + 按周生效标准工时（依赖当前 employees.yaml 配置）
 python schedule_gate.py report --date 2026-09-24   # 手动查看门控判定
 NOTION_API_TOKEN=xxx python test_notion_connection.py  # Notion 连接测试
 
@@ -87,6 +88,9 @@ python -c "import py_compile; py_compile.compile('app.py', doraise=True)"
 - 员工离职：在 `config/employees.yaml` 给该员工加 `offboard_date: "YYYY-MM-DD"`（离职生效日，含；与 `onboard_date` 对称）。`preprocessor.py:_filter_departed_members` 按 **ISO 报告周** 粒度整周剔除其工时（含离职前几天），离职生效周及之后全链路（分析/图表/AI/sidecar/钉钉）不出现，离职前历史周不受影响。⚠️ 分析是**数据驱动**的（按 DataFrame 里实际有数据的成员，非 yaml 名单）——仅从 Notion 删人但工时记录仍在时，本周报告仍会拉到他并可能误标「📉 偏低」，必须靠 offboard_date 剔除。测试：`python test_offboard_filter.py`
 - ⚠️ offboard 是**按名字匹配**剔除的，但离职后**删除 Notion 账号**会抹掉工时行的成员名（person `name=null`→「未知」，或 people 空数组→`""`/CSV 往返后 NaN→「未知」），此时名字匹配漏剔，会冒出幻影「未知/按需」成员。兜底在 `preprocessor.py:_filter_unidentified_members`（step 2.5，姓名标准化后）：丢弃 `成员_中文` 为 未知/空/NaN 的行并打印告警。语义安全——未映射的真实人名会原样透传，绝不会变「未知」。测试：`python test_unidentified_filter.py`
 - Streamlit「预生成报告」模式是**实时从 CSV 重算**（`app.py:803-806` `preprocess_data`+`TimesheetAnalyzer`），不读 md/json。改预处理/分析逻辑后**前端重启即生效**；但 md/sidecar/PDF/Gamma 是静态产物，需 `auto_weekly_report.py` 重生才更新。前端表里若仍有旧数据，先分清看的是实时重算（重启 app）还是静态产物（重生）
+- **研发项目剥离（AgeLens，W50 = 2026-12-07 起）**：`employees.yaml` 顶层 `rd_split`（`project_name` + 项目名关键词 `keywords: ["AgeLens"]`）+ 员工 `rd_split_from`。`preprocessor.py:_split_rd_rows`（step 6）把**配置了 `rd_split_from` 的成员**在生效周起、项目名含关键词的行移出部门 df，放进 `meta['rd_df']`；部门总工时/项目排名/四分类/达成率/图表/AI 原始条目都不含。**只剥离配置的人**（胡若玫、魏超）——聂鑫/张治宇/杨星的 AgeLens 工时仍算部门战略项目，所以部门里的 AgeLens 项目行≠项目全部投入。单独展示：`TimesheetAnalyzer(df, rd_df=meta['rd_df']).get_rd_summary(period)` → 周报执行摘要一行 + 项目投入总览页小节、前端项目分析 Tab 卡片、sidecar `weekStats.rdSplit`、钉钉一行、AI prompt「研发项目剥离」段 + system prompt「研发项目剥离规则」+ 员工档案 `rd_split_note`。⚠️ 新增 `TimesheetAnalyzer(...)` 调用点必须传 `rd_df`，否则剥离段静默消失（部门口径仍正确）
+- **标准工时按周生效**：员工 `standard_hours` 是当前值，`standard_hours_history: [{before, hours}]` 让早于 `before` 所在 ISO 周的报告周用旧值（`preprocessor.py:resolve_standard_hours`，按行日期取值）——改标准工时**必须加 history**，否则前端回看往期周会按新值重算历史达成率。2026-12 先例：胡若玫 40→20、魏超 40→36（差额划归 AgeLens）
+- 调岗离开部门统计（2026-12 先例：田继超调 AgeLens）复用 `offboard_date`，加 `offboard_label: "调岗·AgeLens"` 让侧边栏显示该文案而非「离职」。AI 员工档案 `employee_profiles` 会剔除分析周已离职/调岗的人（避免 AI 报其「无工时」）
 - 离职判定共享函数 `app.py:_is_departed`（模块级，`offboard_date <= date.today()` 即离职，独立于报告周）：① 侧边栏「员工配置预览」——离职员工类型显示「离职」、整行置灰、稳定排序到表末（在职原顺序不变）；② 请假登记表单（独立页 + Tab 7）——离职员工从「员工姓名」和「查看已有请假记录」两个下拉框中剔除，不可再登记请假。给员工加 `offboard_date` 后这两处与周报剔除（`_filter_departed_members`）同时生效
 - API Token 通过 Streamlit secrets (`st.secrets`) 或环境变量 (`os.getenv`) 读取，优先 secrets
 - `@st.cache_data` 用于缓存数据加载，Notion 直连 TTL=300 秒
@@ -100,7 +104,7 @@ python -c "import py_compile; py_compile.compile('app.py', doraise=True)"
 - `send_email(attachments=...)` 支持 `str` 或 `(path, display_name)` 元组;中文文件名走 RFC 2231 `filename*=utf-8''…` 头(已在 `auto_weekly_report.py:send_email` 内部封装)
 - 未立项 / 临时指派 工时口径统一在 `src/report_pipeline.py:UNALIGNED_KEYWORDS = ("未立项", "临时指派")`，改这里会同步影响 sidecar `weekStats.unalignedHours` 和钉钉推送内容
 - Sidecar `reports/report_YYYYMMDD.json` 的 `weekStats` 字段（weekNum / totalHours / projectCount / top3Projects / categories / unalignedHours / unalignedPct / nextWeek）由 `src/report_pipeline.py:_compute_week_stats` 生成，是 `dingtalk_report_push.py` 的稳定契约，删字段会触发兜底分支
-- `weekStats.categories` 是按 `项目属性` 的四分类（顺序固定 `战略项目 / 付费项目 / 售前项目 / 支持/运营项目`，见 `report_pipeline.py:CATEGORY_ORDER`），每类含 `hours` + `top1{name,hours}`；不属于这 4 类的项目计入 totalHours 但不进 categories（四类之和可能 < 总工时）。`weekStats.nextWeek` = 下周 `{totalHours, projectCount}`，来自 `next_week_summary`，缺失时为 null。`未立项/临时指派`(unalignedHours) 与 categories **不去重**——它当前归在「支持/运营项目」属性下，会被同时计入。钉钉推送 `categories`/`nextWeek` 缺失时回退到 Top3 段落、省略下周段（不触发 @胡若玫 兜底）
+- `weekStats.categories` 是按 `项目属性` 的四分类（顺序固定 `战略项目 / 付费项目 / 售前项目 / 支持/运营项目`，见 `report_pipeline.py:CATEGORY_ORDER`），每类含 `hours` + `top1{name,hours}`；不属于这 4 类的项目计入 totalHours 但不进 categories（四类之和可能 < 总工时）。`weekStats.nextWeek` = 下周 `{totalHours, projectCount}`，来自 `next_week_summary`，缺失时为 null。`weekStats.rdSplit` = `{projectName, totalHours, members:[{name,hours}]}` 剥离出部门统计的研发项目工时（可选，无剥离时 null，钉钉缺失/0 时不显示、不触发兜底）。`未立项/临时指派`(unalignedHours) 与 categories **不去重**——它当前归在「支持/运营项目」属性下，会被同时计入。钉钉推送 `categories`/`nextWeek` 缺失时回退到 Top3 段落、省略下周段（不触发 @胡若玫 兜底）
 
 ## Environment Variables
 

@@ -16,6 +16,7 @@
 
 import os
 import sys
+import json
 import argparse
 
 try:
@@ -161,6 +162,9 @@ def run_analysis(input_path: str, reference_date: str, output_dir: str) -> dict:
         # AI 深度分析
         from src.ai_analyzer import get_ai_analyzer
 
+        # 降级清单：本次生成中失败/跳过的环节，最终进 sidecar 与钉钉推送
+        degraded: list[str] = []
+
         ai_analyzer = get_ai_analyzer()
         ai_insights = None
         if ai_analyzer is not None:
@@ -181,8 +185,10 @@ def run_analysis(input_path: str, reference_date: str, output_dir: str) -> dict:
             except Exception as e:
                 print(f"⚠️ AI 分析失败, 跳过此部分: {e}")
                 ai_insights = None
+                degraded.append("AI 深度分析")
         else:
             print("⚠️ AI 分析器不可用 (anthropic 库或 API key 缺失), 跳过此部分")
+            degraded.append("AI 深度分析")
 
         # 下周分析
         next_summary = analyzer.get_summary("下周")
@@ -203,6 +209,7 @@ def run_analysis(input_path: str, reference_date: str, output_dir: str) -> dict:
             output_dir=output_dir,
             source="ci",
             rd_summary=rd_summary,
+            degraded=degraded,
         )
 
         print(f"✅ 报告已保存: {artifacts['report_path']}")
@@ -215,6 +222,7 @@ def run_analysis(input_path: str, reference_date: str, output_dir: str) -> dict:
             "chart_path": artifacts["chart_path"],
             "gamma_url": artifacts["gamma_url"],
             "pdf_path": artifacts["pdf_path"],
+            "degraded": artifacts.get("degraded", []),
             "summary": {
                 "total_hours": summary['total_hours'],
                 "member_count": summary['member_count'],
@@ -230,20 +238,20 @@ def run_analysis(input_path: str, reference_date: str, output_dir: str) -> dict:
         return {"success": False, "error": str(e)}
 
 
-def send_email(subject: str, body: str, html_body: str = None, attachments: list = None):
-    """发送邮件 (支持 HTML 正文,链接可点)"""
+def send_email(subject: str, body: str, html_body: str = None, attachments: list = None) -> bool:
+    """发送邮件 (支持 HTML 正文,链接可点)。返回 True=已发送, False=跳过/失败。"""
     if not CONFIG["email"]["enabled"]:
         print("📧 邮件功能未启用")
-        return
+        return False
 
     email_config = CONFIG["email"]
 
     if not email_config["sender_email"] or not email_config["recipient_emails"]:
         print("⚠️ 邮件配置不完整，跳过发送")
-        return
+        return False
     if not email_config["sender_password"]:
         print("⚠️ 未设置 MAIL_SENDER 环境变量（126 授权码），跳过发送")
-        return
+        return False
 
     print(f"📧 发送邮件到: {', '.join(email_config['recipient_emails'])}")
 
@@ -288,9 +296,11 @@ def send_email(subject: str, body: str, html_body: str = None, attachments: list
             server.send_message(msg)
         
         print("✅ 邮件发送成功")
-        
+        return True
+
     except Exception as e:
         print(f"❌ 邮件发送失败: {e}")
+        return False
 
 
 def send_webhook(message: str):
@@ -315,6 +325,23 @@ def send_webhook(message: str):
             
     except Exception as e:
         print(f"❌ Webhook 发送失败: {e}")
+
+
+def _merge_degraded_into_sidecar(result: dict, output_dir: str, date_str: str) -> None:
+    """降级发生在 sidecar 落盘之后时（如邮件），把新增项补写回 sidecar。
+
+    钉钉推送（dingtalk_report_push.py）只读 sidecar，靠这里才能看到邮件降级。
+    写失败只告警，不影响主流程。
+    """
+    sidecar_path = os.path.join(output_dir, f"report_{date_str}.json")
+    try:
+        with open(sidecar_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        data["degraded"] = result.get("degraded") or []
+        with open(sidecar_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except (OSError, json.JSONDecodeError) as e:
+        print(f"⚠️ 降级信息写入 sidecar 失败: {e}")
 
 
 def main():
@@ -374,13 +401,20 @@ def main():
     # Step 3: 发送通知
     print("\n" + "-" * 40)
     summary = result["summary"]
-    
+    degraded = list(result.get("degraded") or [])
+
     gamma_url = result.get("gamma_url")
     gamma_line = f"🎬 在线 PPT: {gamma_url}" if gamma_url else "🎬 在线 PPT: (本周生成失败, 请查看 Markdown)"
     gamma_line_html = (
         f'🎬 在线 PPT: <a href="{gamma_url}">{gamma_url}</a>'
         if gamma_url
         else "🎬 在线 PPT: (本周生成失败, 请查看 Markdown)"
+    )
+    degraded_line = f"\n⚠️ 本次降级: {' / '.join(degraded)}\n" if degraded else ""
+    degraded_html = (
+        '<p style="margin: 0 0 16px; color: #b45309;">'
+        f"⚠️ 本次降级: {' / '.join(degraded)}</p>"
+        if degraded else ""
     )
 
     message = f"""
@@ -391,7 +425,7 @@ def main():
 📋 记录数: {summary['record_count']} 条
 ⏱️ 总工时: {summary['total_hours']:.1f} 小时
 📁 项目数: {summary['project_count']} 个
-
+{degraded_line}
 {gamma_line}
 
 报告已保存至: {result['report_path']}
@@ -406,6 +440,7 @@ def main():
 ⏱️ 总工时: {summary['total_hours']:.1f} 小时<br>
 📁 项目数: {summary['project_count']} 个
 </p>
+{degraded_html}
 <p style="margin: 0 0 16px;">{gamma_line_html}</p>
 <p style="margin: 0; color: #6b7280; font-size: 13px;">报告已保存至: {result['report_path']}</p>
 </body></html>"""
@@ -425,13 +460,22 @@ def main():
             attachments.append(
                 (result["pdf_path"], f"工时分析周报_数据平台部_{date_str}.pdf")
             )
-        send_email(
+        email_ok = send_email(
             subject=f"MIH 工时周报 - 第 {week_num} 周",
             body=message,
             html_body=html_message,
             attachments=attachments,
         )
-    
+        if not email_ok:
+            degraded.append("邮件")
+
+    # 降级发生在 sidecar 写入之后（邮件），把这些补记回 sidecar 并同步到钉钉推送
+    extra = [d for d in degraded if d not in (result.get("degraded") or [])]
+    if extra:
+        result["degraded"] = list(result.get("degraded") or []) + extra
+        print(f"⚠️ 本次降级: {' / '.join(result['degraded'])}")
+        _merge_degraded_into_sidecar(result, output_dir, date_str)
+
     # Webhook
     send_webhook(message)
     

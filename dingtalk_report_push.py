@@ -100,6 +100,13 @@ def build_success_markdown(sidecar: dict, week_num: int) -> str:
     categories = stats.get("categories")
     next_week = stats.get("nextWeek")
 
+    # 降级清单：AI 深度分析 / Gamma PPT / 邮件 / 钉钉推送任一失败都会被上游记进 sidecar
+    degraded = sidecar.get("degraded") or []
+    degraded_section = (
+        f"\n⚠️ **本次降级**: {' / '.join(degraded)}\n"
+        if degraded else ""
+    )
+
     # 项目工时段：有新版 categories 字段走四分类，老 sidecar 回退到 Top3
     if categories:
         breakdown_section = (
@@ -147,7 +154,7 @@ def build_success_markdown(sidecar: dict, week_num: int) -> str:
 本周共投入 **{total_hours} 小时**, 涉及 **{project_count}** 个项目。
 
 {breakdown_section}
-
+{degraded_section}
 **📌 未立项 / 临时指派**
 
 本周共 **{unaligned_hours} 小时**, 占总工时 **{unaligned_pct}%**。

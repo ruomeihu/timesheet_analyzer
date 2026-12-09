@@ -36,7 +36,7 @@ def report_artifact_date(ref: date) -> date   # 本周周五（产物命名用�
 
 **预估**：半天。
 
-### [ ] 3. CSS 抽出 + 失败降级可见
+### [x] 3. CSS 抽出 + 失败降级可见
 
 **(a) CSS 抽文件**：`app.py` 前 567 行里约 450 行是内嵌 CSS 字符串 → 移到 `assets/app.css`，`app.py` 里 `Path(...).read_text()` 注入。纯搬移，零逻辑风险。
 

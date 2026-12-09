@@ -8,12 +8,19 @@
 import os
 import sys
 
+import pytest
+
 try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
     pass
 
+
+@pytest.mark.skipif(
+    not os.getenv("NOTION_API_TOKEN"),
+    reason="需要真实 NOTION_API_TOKEN，CI 无 token 时跳过",
+)
 def test_connection():
     """测试 Notion API 连接"""
     

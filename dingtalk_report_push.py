@@ -11,12 +11,14 @@ import json
 import os
 import time
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
+
+from src.week import report_artifact_date
 
 
 REPORTS_DIR = Path(__file__).parent / "reports"
@@ -28,10 +30,8 @@ def _today_weekday_cn() -> str:
 
 
 def get_reference_date() -> datetime:
-    """本周参考日期 = 本周周五 (和 auto_weekly_report.get_week_dates 对齐)。"""
-    today = datetime.now()
-    monday = today - timedelta(days=today.weekday())
-    return monday + timedelta(days=4)
+    """本周参考日期 = 本周周五（产物命名日期，统一取自 src.week）。"""
+    return datetime.combine(report_artifact_date(datetime.now().date()), datetime.min.time())
 
 
 def load_sidecar(reference_date: datetime):

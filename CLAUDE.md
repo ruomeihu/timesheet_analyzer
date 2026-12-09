@@ -61,6 +61,7 @@ python -c "import py_compile; py_compile.compile('app.py', doraise=True)"
 
 ### 核心模块 (`src/`)
 
+- **week.py** — 周次计算单一来源：`monday_of(d)`（所在 ISO 周的周一）、`week_key(d)`（`"2026W50"`，与 `state/reminder_sent.json` 的 `isoWeek` 一致）、`report_artifact_date(ref)`（产物命名用的周五）。无第三方依赖，gate job 只装 pyyaml 也能导入
 - **data_loader.py** — `load_timesheet()` 加载 CSV，`validate_data()` 校验必需列（成员、日期、工时 h）
 - **preprocessor.py** — `preprocess_data(df, reference_date)` 标准化姓名、清理项目名、按 ISO 周划分周期类型（本周/下周/往期/未来），挂载员工配置。`filter_by_period(df, "本周")` 按周期过滤
 - **analyzer.py** — `TimesheetAnalyzer(df)` 核心分析引擎。返回 `MemberAnalysis` 和 `ProjectAnalysis` dataclass。状态判定阈值：超负荷 >1.2x 标准工时，偏低 <0.7x。标准工时会根据节假日和请假自动调整
@@ -104,7 +105,7 @@ python -c "import py_compile; py_compile.compile('app.py', doraise=True)"
 - GitHub Actions 生成的报告提交到 `reports/` 目录，文件名格式 `timesheet_YYYYMMDD.csv` / `report_YYYYMMDD.md`
 - `reference_date` in `app.py` is independent of the "预生成报告" CSV picker. When matching dated artifacts (e.g., `reports/report_YYYYMMDD.json` sidecar), match by ISO week not exact date — derive Monday-of-week from both sides.
 - AI 深度分析的日历感知：`ai_analyzer.py:_build_work_calendar` 把本周逐日 `day_type`（工作日/调休工作日/法定假日/周末）、工作日数、全职标准工时、数据截至日 `as_of` 注入 user prompt，每条 raw_entry 也带 `day_type`；system prompt「日历与出勤判定规则」规定调休日上班不算加班、假日无工时不算缺勤、`as_of` 之后的日期不判出勤、工时高低以调整后 `standard_hours` 为准。请假 `leave_days` 只计工作日（`HolidayHelper.count_workdays`）
-- 周报产物文件名**固定用本周周五的日期**（`auto_weekly_report.get_week_dates` / `dingtalk_report_push.get_reference_date` / `schedule_gate.sidecar_path_for` 三处对齐），与实际运行日无关——周四跑出的是 `report_20260925.*`，但 CI commit 信息是运行日 `Weekly report 2026-09-24`，查找产物按 ISO 周而非 commit 日期。改命名规则必须三处同改，否则门控判不出「已生成」会每天重跑周报+发邮件
+- 周报产物文件名**固定用本周周五的日期**，与实际运行日无关——周四跑出的是 `report_20260925.*`，但 CI commit 信息是运行日 `Weekly report 2026-09-24`，查找产物按 ISO 周而非 commit 日期。「周几」与「第几周」的统一来源是 `src/week.py`（`monday_of` / `week_key` / `report_artifact_date`），`auto_weekly_report` / `dingtalk_report_push` / `schedule_gate` / `app.py` / `preprocessor.py` 都从这里取；改命名规则只改 `src/week.py` 一处
 - 节假日相关 AI 判定的已知表现（2026-09-24 验证）：成员在**尚未到来的法定假日**预填计划工时（如中秋 9/27 预填 8h），AI 会按规则判为「假日加班」——这是数据问题不是 bug，让本人改日期即可。门控跑在最后工作日 13:00，当天下午工时不在统计内，属既有口径
 - AI 深度分析默认从 sidecar 复用,不调 Claude API。仅当用户在 Tab 6 勾选「🔁 强制重跑 AI 深度分析」时才重跑。新增/删除 `ai_insights` session_state 时同步处理 `ai_insights_source` 标签
 - PPT/PDF 下载文件名固定为 `工时分析周报_数据平台部_YYYYMMDD.pdf`(Streamlit Tab 6 下载按钮 + 邮件附件),日期取 `reference_date` / `ref_date`

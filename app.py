@@ -32,6 +32,7 @@ from src.progress_analyzer import (
 )
 from config import get_employees_config, add_employee_leave
 from src.github_sync import push_leave_to_github, GitHubSyncError
+from src.week import monday_of
 
 # ============================================
 # Altair 主题（MIH 品牌规范 · 数据可视化色板）
@@ -711,7 +712,7 @@ def render_leave_form(default_date: date, key_prefix: str) -> None:
 
 def render_leave_overview(today: date) -> None:
     """本周（周一起）及未来的全员请假一览，按开始日期排序。"""
-    monday = today - timedelta(days=today.weekday())
+    monday = monday_of(today)
     cfg = get_employees_config()
     rows = []
     for emp in cfg.get('employees', []):
@@ -818,7 +819,7 @@ with st.sidebar:
         help="系统会自动计算该日期所在的完整周（周一~周日）"
     )
     # 计算并展示周范围
-    _monday = reference_date - timedelta(days=reference_date.weekday())
+    _monday = monday_of(reference_date)
     _sunday = _monday + timedelta(days=6)
     st.info(f"📅 将分析: {_monday.strftime('%m/%d')}(周一) ~ {_sunday.strftime('%m/%d')}(周日)")
 
@@ -929,7 +930,7 @@ def fetch_and_process_from_notion(_token: str, ref_date: date):
     """从 Notion 拉取并预处理数据（缓存 5 分钟）"""
     from src.notion_connector import NotionConnector
     connector = NotionConnector(_token)
-    monday = ref_date - timedelta(days=ref_date.weekday())
+    monday = monday_of(ref_date)
     next_sunday = monday + timedelta(days=13)
     df_raw = connector.fetch_timesheet(
         monday.strftime("%Y-%m-%d"),
@@ -1056,13 +1057,13 @@ rd_summary = analyzer.get_rd_summary("本周")
 
 # 优先从 sidecar 复用上次的 AI 深度分析结果 (同 ISO 周匹配),避免重复调 Claude API
 if ai_enabled and 'ai_insights' not in st.session_state:
-    _ref_monday = reference_date - timedelta(days=reference_date.weekday())
+    _ref_monday = monday_of(reference_date)
     for _json_path in sorted(Path("reports").glob("report_*.json"), reverse=True):
         try:
             _fd = datetime.strptime(_json_path.stem.replace("report_", ""), "%Y%m%d").date()
         except ValueError:
             continue
-        if _fd - timedelta(days=_fd.weekday()) != _ref_monday:
+        if monday_of(_fd) != _ref_monday:
             continue
         try:
             _sc = json.loads(_json_path.read_text(encoding="utf-8"))
@@ -1801,7 +1802,7 @@ with tab6:
     # Gamma 在线 PPT
     # 优先级: session_state override (本次会话刚重生过) > sidecar (CI 或上次落盘)
     # session_state 兜住 Streamlit Cloud 文件系统易失的问题
-    _ref_monday = reference_date - timedelta(days=reference_date.weekday())
+    _ref_monday = monday_of(reference_date)
     _gamma_url = None
     _matched_date = None
     _sidecar_data = None
@@ -1823,7 +1824,7 @@ with tab6:
                 _file_date = datetime.strptime(_json_path.stem.replace("report_", ""), "%Y%m%d").date()
             except ValueError:
                 continue
-            if _file_date - timedelta(days=_file_date.weekday()) == _ref_monday:
+            if monday_of(_file_date) == _ref_monday:
                 _matched_date = _file_date
                 _sidecar_path = _json_path
                 try:

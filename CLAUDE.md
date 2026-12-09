@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 团队工时分析系统：从 Notion 工时数据库拉取数据，生成包含人员分析、项目分析、图表、下周安排、AI 深度分析的完整周报。已部署到 Streamlit Community Cloud。
 
+> 🧾 架构重构与工程改进待办见 [TODO.md](TODO.md)（2026-12-08 仓库 review 产出，分了 P0/P1/P2）。开始做其中任何一条前先读它，那里写了改法和验收标准。
+
 ## Commands
 
 ```bash
@@ -51,6 +53,11 @@ python -c "import py_compile; py_compile.compile('app.py', doraise=True)"
 - `dingtalk_reminder.py` — 本周最后工作日 9:00 钉钉群提醒填工时，无数据依赖，问候语按北京时间动态星期。Workflow: `.github/workflows/dingtalk_reminder.yml`
 - `dingtalk_report_push.py` — 周报生成后立即推送钉钉群，读 `reports/report_YYYYMMDD.json` sidecar 的 `weekStats` + `gammaUrl`。sidecar 缺失/字段不全 → 走兜底分支并 @胡若玫。定时推送是 `weekly_report.yml` 的 `push` job（紧跟 `generate`，生成失败也推兜底；gate job 崩溃时带 `--gate-failed` 只发门控告警，绝不重发完整周报）；`dingtalk_report_push.yml` 仅保留手动重发
 - `schedule_gate.py` — 定时任务节假日门控。reminder / weekly_report 的 cron 每天触发，由它按 `holidays.yaml` 判定：reminder 仅在本周最后工作日跑，且**要求 (a) 本周尚未提醒过（`state/reminder_sent.json` 的 `isoWeek`，发送成功后由 `--mark-sent` 写入并随 workflow 提交回仓库）、(b) 运行时刻在北京 05:00–12:00 窗口内**——GitHub schedule 会偶发延迟 12–23h，两个 cron 日的 run 可能落在同一个北京日期导致重复发送（2026-12-04 W49 连发两条，6:57 与 20:12），迟到到下午的提醒也失去意义；report 在「今天 >= 本周最后工作日（同 ISO 周）且本周 sidecar 未生成」时跑（cron 延迟跨午夜可补跑、失败次日自动重试）。最后工作日可能是周四（周五放假）或调休的周六/周日。手动 `workflow_dispatch` 跳过门控；weekly_report 手动触发有 `push_dingtalk` 开关，仅重生不想打扰群时取消勾选。⚠️ 不要把推送改回 `workflow_run` 触发——门控跳过的 run 结论仍是 success，会每天误发兜底 @。⚠️ gate job 只装 `pyyaml`（reminder 另有 requests/dotenv），`schedule_gate.py` 的导入链（`src/__init__` → `holiday_helper` → `config`）**不能引入 pandas 等重依赖**——`src/__init__.py` 包级导出是惰性加载（PEP 562），勿改回顶层 import；本地有 pandas 测不出来，靠 `test_holiday_calendar.py` 的仅 pyyaml 子进程回归兜住
+
+### 状态文件 (`state/`)
+
+- `state/reminder_sent.json` — 钉钉提醒幂等标记（`isoWeek` / `lastWorkday` / `sentAt`）。**必须在仓库里**（不要加 `.gitignore`）：提醒 workflow 发送成功后由 `schedule_gate.py reminder --mark-sent` 写入并提交回 `main`，下次同周触发才能跳过。删掉它 = 当周可能再发一条
+- 本地跑 `schedule_gate.py --mark-sent` 会在工作区留下同样的文件；本地验证后不需要保留，可自行删除（不要提交本地试跑产生的过期周标记）
 
 ### 核心模块 (`src/`)
 
@@ -147,6 +154,7 @@ All of the above must also live in GitHub Actions secrets for the weekly CI work
 - ⚠️ **AI 深度分析失败是静默的**（2026-09-04 踩坑）：`analyze()` 抛异常时 `auto_weekly_report.py` 优雅跳过，CI 仍显示 success，唯一可见症状是 sidecar `aiInsights: null` 和钉钉/报告缺 AI 段落——曾因 anthropic SDK 1.0 移除 `temperature` 而连续两周无人察觉。排查入口：`gh run view <id> --log | grep "AI 分析失败"`。预防：`requirements.txt` 依赖必须设上界（现 `anthropic>=1,<2`），CI 每周装最新版，无上界=每周裸奔大版本
 - ⚠️ **Streamlit Cloud 脏挂载 ImportError**（2026-06-11 踩坑）：连续多次 push main（如请假同步 + 还原 + 合并在几分钟内连发）会触发多次增量部署互相踩踏，云端挂载可能留下「部分文件新、部分文件旧」的混合状态——典型症状是莫名 `ImportError: cannot import name ...`（traceback 显示新代码行号、却找不到同仓库另一文件里的新名字），而 git 仓库本身完全正确。**再推空 commit 重部署无效，唯一修法：share.streamlit.io → 应用 ⋮ → Reboot app**。注意：现在每次前端请假提交都会产生一个 main commit 并触发云端重部署（活跃会话约 30-60s 后被重启、session_state 清空，属设计内接受的代价），所以这个坑将来可能复现，见 ImportError 先 Reboot 不用慌
 - ⚠️ **Gamma 失败是静默的**（2026-11-20 踩坑）：`generate_presentation` 400/超时返回 None，CI 仍 success，唯一症状是钉钉兜底告警 @胡若玫、邮件无 PDF、Streamlit Tab 6 无 PPT。排查入口：`gh run view <id> --log | grep -A1 "Gamma 创建任务失败"`（下一行 `Gamma 响应:` 会给出被拒字段）。只读探测参数：`GET /v1.0/folders`、`GET /v1.0/themes`
+- [ ] **历史周产物有已知缺口**（2026-12-08 审计）：`reports/` 里 20260515→20261204 共 30 个 sidecar 周没有整周缺失，但 `weekStats` 结构不全的是 **20260515 / 20260522**（四分类等字段是后加的），`aiInsights` 为 null 的是 **20260619 / 20260626 / 20260821 / 20260828**（对应 AI 静默失败期）。补跑用 `python auto_weekly_report.py --output-dir ./reports --week-offset -N`（不带 `--email`），已确认不影响历史 md/PDF，只是补齐字段。W48/W49 齐全无需补
 - [ ] Webhook notifications are coded but disabled (planned activation in Phase 3). Email is active via 126 SMTP (smtp.126.com:465 SSL) using `MAIL_SENDER` env var
 - [ ] CI `git add reports/` commits the Gamma PDF every week (~4 MB/week, ~200 MB/year). Consider git LFS or `.gitignore reports/*.pdf` (would break Streamlit Cloud's PDF download button)
 

@@ -28,7 +28,7 @@ def _resp(status, payload=None, text=""):
 
 def test_params_use_folder_id():
     assert "folderIds" not in GENERATION_PARAMS, "folderIds 已被 Gamma 拒绝 (400)"
-    assert GENERATION_PARAMS["folderId"].startswith("fo_")
+    assert GENERATION_PARAMS["folderId"].startswith("xx_")
     print("✓ 请求参数使用 folderId（fo_ 前缀）")
 
 

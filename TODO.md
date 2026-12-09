@@ -18,7 +18,7 @@
 
 **预估**：1–2 小时。
 
-### [ ] 2. 周次计算与「周五命名」收敛到单一模块
+### [x] 2. 周次计算与「周五命名」收敛到单一模块
 
 **问题**：同一条规则散在 6+ 处，靠文档约束代码：
 - 周五命名：`auto_weekly_report.get_week_dates` / `dingtalk_report_push.get_reference_date` / `schedule_gate.sidecar_path_for`（CLAUDE.md 自己写着「改命名规则必须三处同改」）

@@ -11,6 +11,7 @@ from pathlib import Path
 # 添加项目根目录到路径
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from config import get_holidays_config
+from src.week import monday_of
 
 
 class HolidayHelper:
@@ -89,7 +90,7 @@ class HolidayHelper:
         """
         # 计算该周的周一日期
         jan_4 = date(year, 1, 4)  # ISO 标准：1月4日一定在第1周
-        week_1_monday = jan_4 - timedelta(days=jan_4.weekday())
+        week_1_monday = monday_of(jan_4)
         target_monday = week_1_monday + timedelta(weeks=week_num - 1)
         
         workdays = []
@@ -126,7 +127,7 @@ class HolidayHelper:
         List[dict]
             每天 {date, weekday, day_type, name}，name 为节假日/调休名称（普通日为空）
         """
-        monday = d - timedelta(days=d.weekday())
+        monday = monday_of(d)
         calendar = []
         for i in range(7):
             day = monday + timedelta(days=i)
@@ -141,7 +142,7 @@ class HolidayHelper:
 
     def get_last_workday_of_week(self, d: date) -> Optional[date]:
         """d 所在 ISO 周的最后一个工作日（可能是调休的周六/周日）；整周放假返回 None"""
-        monday = d - timedelta(days=d.weekday())
+        monday = monday_of(d)
         for i in range(6, -1, -1):
             day = monday + timedelta(days=i)
             if self.is_workday(day):

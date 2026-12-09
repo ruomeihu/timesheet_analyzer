@@ -31,6 +31,8 @@ from email import encoders
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from src.week import monday_of, report_artifact_date
+
 
 # ============================================
 # 配置区域 - 请根据你的情况修改
@@ -81,19 +83,16 @@ def get_week_dates(week_offset: int = 0) -> tuple:
     tuple
         (start_date, end_date, reference_date) 格式为 YYYY-MM-DD
     """
-    today = datetime.now()
-    
-    # 找到本周一
-    monday = today - timedelta(days=today.weekday())
-    
-    # 应用偏移
-    monday = monday + timedelta(weeks=week_offset)
-    
+    today = datetime.now().date()
+
+    # 找到本周一并应用偏移
+    monday = monday_of(today) + timedelta(weeks=week_offset)
+
     # 周日
     sunday = monday + timedelta(days=6)
-    
-    # 参考日期（周五）
-    friday = monday + timedelta(days=4)
+
+    # 参考日期（周五 = 产物命名日期）
+    friday = report_artifact_date(monday)
     
     return (
         monday.strftime("%Y-%m-%d"),

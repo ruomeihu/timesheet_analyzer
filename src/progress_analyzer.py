@@ -18,6 +18,8 @@ from typing import List, Optional, Tuple
 
 import pandas as pd
 
+from src.week import monday_of
+
 from src.preprocessor import _standardize_member_names, _clean_project_names
 
 
@@ -80,7 +82,7 @@ def load_recent_weeks(
     df["日期_date"] = pd.to_datetime(df["日期"]).dt.date
     df["工时 h"] = pd.to_numeric(df["工时 h"], errors="coerce").fillna(0.0)
 
-    week_monday = reference_date - timedelta(days=reference_date.weekday())
+    week_monday = monday_of(reference_date)
     window_start = week_monday - timedelta(weeks=n_weeks - 1)
     window_end = week_monday + timedelta(days=6)
     df = df[(df["日期_date"] >= window_start) & (df["日期_date"] <= window_end)].copy()

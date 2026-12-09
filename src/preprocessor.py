@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from config import get_employees_config
 from src.holiday_helper import HolidayHelper, get_helper as get_holiday_helper
+from src.week import monday_of
 
 
 def preprocess_data(
@@ -224,7 +225,7 @@ def _filter_departed_members(df: pd.DataFrame, reference_date: date) -> pd.DataF
         return df
 
     # 报告周的周日（ISO 周一为首日）
-    week_monday = reference_date - timedelta(days=reference_date.weekday())
+    week_monday = monday_of(reference_date)
     week_sunday = week_monday + timedelta(days=6)
 
     departed = [
@@ -235,10 +236,6 @@ def _filter_departed_members(df: pd.DataFrame, reference_date: date) -> pd.DataF
         return df
 
     return df[~df['成员_中文'].isin(departed)].copy()
-
-
-def _week_monday(d: date) -> date:
-    return d - timedelta(days=d.weekday())
 
 
 def _parse_date(raw) -> Optional[date]:
@@ -257,10 +254,10 @@ def resolve_standard_hours(emp: Dict, row_date: date) -> Optional[float]:
     before 所在周的周一时用该条 hours（多条取第一条命中的，按 before 从早到晚写）；
     都不命中则用当前 standard_hours。用于标准工时调整后，往期周仍按旧口径计算。
     """
-    row_monday = _week_monday(row_date)
+    row_monday = monday_of(row_date)
     for item in emp.get('standard_hours_history') or []:
         before = _parse_date(item.get('before'))
-        if before and row_monday < _week_monday(before):
+        if before and row_monday < monday_of(before):
             return item.get('hours')
     return emp.get('standard_hours')
 
@@ -295,13 +292,13 @@ def _split_rd_rows(df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
     for emp in get_employees_config().get('employees', []):
         d = _parse_date(emp.get('rd_split_from'))
         if d:
-            split_from[emp.get('name_cn', '')] = _week_monday(d)
+            split_from[emp.get('name_cn', '')] = monday_of(d)
     if not split_from:
         return df, empty
 
     def is_rd(row) -> bool:
         start = split_from.get(row['成员_中文'])
-        if start is None or _week_monday(row['日期_date']) < start:
+        if start is None or monday_of(row['日期_date']) < start:
             return False
         name = str(row['项目名称_清理'])
         return any(kw in name for kw in keywords)

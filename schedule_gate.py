@@ -17,6 +17,7 @@ ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT))
 
 from src.holiday_helper import get_helper
+from src.week import report_artifact_date, week_key
 
 REPORTS_DIR = ROOT / "reports"
 STATE_DIR = ROOT / "state"
@@ -28,14 +29,13 @@ REMINDER_WINDOW = (time(5, 0), time(12, 0))
 
 
 def sidecar_path_for(d: date) -> Path:
-    """本周 sidecar 路径 (文件名固定用本周周五, 与 auto_weekly_report.get_week_dates 对齐)"""
-    friday = d - timedelta(days=d.weekday()) + timedelta(days=4)
-    return REPORTS_DIR / f"report_{friday.strftime('%Y%m%d')}.json"
+    """本周 sidecar 路径（文件名固定用本周周五，取自 src.week）。"""
+    return REPORTS_DIR / f"report_{report_artifact_date(d).strftime('%Y%m%d')}.json"
 
 
 def iso_week_key(d: date) -> str:
-    iso_year, iso_week, _ = d.isocalendar()
-    return f"{iso_year}W{iso_week:02d}"
+    """保留本模块内的短名，实现统一走 src.week.week_key。"""
+    return week_key(d)
 
 
 def reminder_state_path(state_dir: Path = STATE_DIR) -> Path:

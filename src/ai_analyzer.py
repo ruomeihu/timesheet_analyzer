@@ -12,6 +12,8 @@ from dataclasses import dataclass, asdict, field
 from datetime import date, datetime, timedelta
 import pandas as pd
 
+from src.week import monday_of
+
 try:
     import anthropic
     ANTHROPIC_AVAILABLE = True
@@ -298,7 +300,7 @@ class AIAnalyzer:
         week_monday = None
         if len(df_period) > 0 and '日期_date' in df_period.columns:
             sample = df_period['日期_date'].iloc[0]
-            week_monday = sample - timedelta(days=sample.weekday())
+            week_monday = monday_of(sample)
         rd_cfg = get_rd_split_config()
 
         # 构建员工详情（剔除分析周已离职/调岗的人，避免 AI 误报其「无工时」）
@@ -315,7 +317,7 @@ class AIAnalyzer:
                 'onboard_date': emp.get('onboard_date'),
             }
             rd_from = self._parse_date(emp.get('rd_split_from'))
-            if rd_from and week_monday and week_monday >= rd_from - timedelta(days=rd_from.weekday()):
+            if rd_from and week_monday and week_monday >= monday_of(rd_from):
                 std = resolve_standard_hours(emp, week_monday)
                 emp_data['rd_split_note'] = (
                     f"自 {rd_from.isoformat()} 所在周起，其「{rd_cfg['project_name']}」工时已剥离出部门统计、"

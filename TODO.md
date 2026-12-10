@@ -5,7 +5,7 @@
 
 ## P0 — 低成本、高杠杆，先做这三件
 
-### [ ] 1. 给 PR 加 CI，让测试真正被执行
+### [x] 1. 给 PR 加 CI，让测试真正被执行
 
 **问题**：9 个 `test_*.py` 都是手写脚本 + assert + print，没有 pytest，PR 上 `gh pr checks` 返回 "no checks reported"。测试只在「我记得跑」的时候跑。AI/Gamma/gate 三次静默失败，没有一次是被测试拦下的。
 
@@ -47,6 +47,16 @@ def report_artifact_date(ref: date) -> date   # 本周周五（产物命名用�
 **验收**：本地跑 `python auto_weekly_report.py --output-dir /tmp/wk`（不带 `--email`），人为制造 AI 失败，确认降级行出现在输出与 sidecar 里。
 
 **预估**：半天。
+
+## P0 合并后的验证（下次开工第一件事）
+
+- [ ] 看一次**真实 `schedule` 触发**的 `weekly_report.yml` run（不是 `workflow_dispatch`）：
+  ```
+  gh run list --workflow weekly_report.yml --event schedule
+  gh run view <id> --log | head -50
+  ```
+  重点：gate job 能导入 `src/week`（经 `schedule_gate` → `src.holiday_helper`），sidecar 仍按本周周五命名、`degraded` 字段落盘。历史上 gate 崩过 4 周没人发现（`e96827c`），手动触发不等价
+- [ ] 下一次定时周报的钉钉推送里，确认没有意外的「本次降级」行（全链路正常时应为空）
 
 ## P1 — 结构性改进，需要一次专门的 PR
 
@@ -91,4 +101,4 @@ def report_artifact_date(ref: date) -> date   # 本周周五（产物命名用�
 ## 待你处理的小事
 
 - [ ] 本地 `state/` 两个验证遗留文件（`reminder_2026W49.json`、`reminder_sent.json`）可删
-- [ ] `AGENTS.md` 已改为指向 CLAUDE.md 的指针，是否入库由你定（docs 可直推 main）
+- [x] `AGENTS.md` 已改为指向 CLAUDE.md 的指针，已入库（2026-12-09）

@@ -29,6 +29,7 @@ python dingtalk_reminder.py
 python dingtalk_report_push.py
 
 # 测试
+python -m pytest -q                           # 全量（PR 与 push main 由 .github/workflows/tests.yml 自动跑）
 python test_spring_festival_weeks.py          # 节假日逻辑测试
 python test_github_sync.py                    # 请假 GitHub 同步测试（mock，无需 token）
 python test_holiday_calendar.py               # 节假日日历 + 请假工作日计数 + 定时门控测试（含仅 pyyaml 环境回归）

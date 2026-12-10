@@ -33,6 +33,7 @@ python test_spring_festival_weeks.py          # 节假日逻辑测试
 python test_github_sync.py                    # 请假 GitHub 同步测试（mock，无需 token）
 python test_holiday_calendar.py               # 节假日日历 + 请假工作日计数 + 定时门控测试（含仅 pyyaml 环境回归）
 python test_dingtalk_report_push.py           # 钉钉推送分支选择（完整/兜底/门控告警，不发网络请求）
+python test_degraded.py                       # 失败降级清单进 sidecar + 钉钉正文（不调 Gamma/网络）
 python test_rd_split.py                       # 研发项目剥离 + 按周生效标准工时（依赖当前 employees.yaml 配置）
 python schedule_gate.py report --date 2026-09-24   # 手动查看门控判定
 NOTION_API_TOKEN=xxx python test_notion_connection.py  # Notion 连接测试
@@ -74,7 +75,7 @@ python -c "import py_compile; py_compile.compile('app.py', doraise=True)"
 ### 主题与样式
 
 - `.streamlit/config.toml` — Streamlit 主题配置（indigo 主色、浅色背景、slate 文字色）
-- `app.py` 内嵌 CSS — 自定义 metric 卡片、tab 栏、按钮、侧边栏等组件样式
+- `assets/app.css` — 自定义 metric 卡片、tab 栏、按钮、侧边栏等组件样式（约 450 行）；`app.py` 启动时 `read_text()` 注入 `<style>`，改样式只改这个文件
 - `src/visualizer.py` 中 `COLORS` dict 和 `PALETTE` list — 图表统一调色板，所有图表颜色从此处引用
 
 ### 配置 (`config/`)
@@ -112,6 +113,7 @@ python -c "import py_compile; py_compile.compile('app.py', doraise=True)"
 - `send_email(attachments=...)` 支持 `str` 或 `(path, display_name)` 元组;中文文件名走 RFC 2231 `filename*=utf-8''…` 头(已在 `auto_weekly_report.py:send_email` 内部封装)
 - 未立项 / 临时指派 工时口径统一在 `src/report_pipeline.py:UNALIGNED_KEYWORDS = ("未立项", "临时指派")`，改这里会同步影响 sidecar `weekStats.unalignedHours` 和钉钉推送内容
 - Sidecar `reports/report_YYYYMMDD.json` 的 `weekStats` 字段（weekNum / totalHours / projectCount / top3Projects / categories / unalignedHours / unalignedPct / nextWeek）由 `src/report_pipeline.py:_compute_week_stats` 生成，是 `dingtalk_report_push.py` 的稳定契约，删字段会触发兜底分支
+- Sidecar 顶层 `degraded`（list[str]）是**失败降级清单**：`auto_weekly_report.py` 的 AI 深度分析 / Gamma / 邮件任一失败或跳过都 append 一条（如 `"AI 深度分析"`、`"Gamma PPT"`、`"邮件"`），`render_report_artifacts(degraded=...)` 写进 sidecar，钉钉正文据此加一行「⚠️ 本次降级: …」。邮件发生在 sidecar 落盘之后，由 `_merge_degraded_into_sidecar` 补写。空列表或字段缺失 = 全链路正常，钉钉不显示该行、不触发兜底。新增降级分支时记得同时 append，否则失败仍会静默（历史踩坑见 Known Issues 的 AI/Gamma 静默失败）
 - `weekStats.categories` 是按 `项目属性` 的四分类（顺序固定 `战略项目 / 付费项目 / 售前项目 / 支持/运营项目`，见 `report_pipeline.py:CATEGORY_ORDER`），每类含 `hours` + `top1{name,hours}`；不属于这 4 类的项目计入 totalHours 但不进 categories（四类之和可能 < 总工时）。`weekStats.nextWeek` = 下周 `{totalHours, projectCount}`，来自 `next_week_summary`，缺失时为 null。`weekStats.rdSplit` = `{projectName, totalHours, members:[{name,hours}]}` 剥离出部门统计的研发项目工时（可选，无剥离时 null，钉钉缺失/0 时不显示、不触发兜底）。`未立项/临时指派`(unalignedHours) 与 categories **不去重**——它当前归在「支持/运营项目」属性下，会被同时计入。钉钉推送 `categories`/`nextWeek` 缺失时回退到 Top3 段落、省略下周段（不触发 @胡若玫 兜底）
 
 ## Environment Variables

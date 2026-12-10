@@ -122,6 +122,7 @@ def render_report_artifacts(
     call_gamma: bool = True,
     source: str = "ci",
     rd_summary: Optional[dict] = None,
+    degraded: Optional[list] = None,
 ) -> dict:
     """生成本周的全套报告产物,覆盖 reports/report_YYYYMMDD.{md,png,json,pdf}。
 
@@ -144,6 +145,9 @@ def render_report_artifacts(
         sidecar JSON 里的 source 字段, "ci" 或 "streamlit_manual"。
     rd_summary : dict | None
         被剥离出部门统计的研发项目工时汇总 (TimesheetAnalyzer.get_rd_summary)。
+    degraded : list[str] | None
+        上游已记录的降级项 (如 AI 深度分析失败), 原样并入 sidecar 的
+        degraded 字段; 本函数内 Gamma 失败也会 append 进去。
 
     Returns
     -------
@@ -156,6 +160,7 @@ def render_report_artifacts(
           "export_url": str | None,
           "pdf_path": str | None,
           "generated_at": str,  # ISO 8601
+          "degraded": list[str],  # 本次生成中失败/跳过的环节
         }
     """
     from src.report_generator import generate_markdown_report, save_report
@@ -195,6 +200,7 @@ def render_report_artifacts(
     export_url: Optional[str] = None
     pdf_path: Optional[str] = None
     generation_id: Optional[str] = None
+    degraded = list(degraded or [])
 
     if call_gamma:
         from src.gamma_client import generate_presentation, download_export
@@ -208,6 +214,10 @@ def render_report_artifacts(
                 pdf_candidate = os.path.join(output_dir, f"report_{date_str}.pdf")
                 if download_export(export_url, pdf_candidate):
                     pdf_path = pdf_candidate
+        else:
+            degraded.append("Gamma PPT")
+    elif "Gamma PPT" not in degraded:
+        degraded.append("Gamma PPT")
 
     generated_at = datetime.now().isoformat(timespec="seconds")
 
@@ -234,6 +244,7 @@ def render_report_artifacts(
                 "weekStats": week_stats,
                 "aiInsights": ai_payload,
                 "aiInsightsGeneratedAt": generated_at if ai_payload else None,
+                "degraded": degraded,
             },
             f,
             ensure_ascii=False,
@@ -248,4 +259,5 @@ def render_report_artifacts(
         "export_url": export_url,
         "pdf_path": pdf_path,
         "generated_at": generated_at,
+        "degraded": degraded,
     }

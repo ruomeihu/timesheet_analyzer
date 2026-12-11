@@ -102,11 +102,13 @@ def test_gate_reminder_window_and_marker():
         ok = datetime(2026, 12, 4, 6, 57, tzinfo=bj)
         late = datetime(2026, 12, 4, 20, 11, tzinfo=bj)
 
-        # 时间窗：05:00–12:00 内发，迟到到晚上跳过
+        # 时间窗：05:00–14:00 内发，迟到到晚上跳过
         assert should_run("reminder", d, now=ok, state_dir=state)[0] is True
         assert should_run("reminder", d, now=late, state_dir=state)[0] is False
         assert should_run("reminder", d, now=datetime(2026, 12, 4, 4, 59, tzinfo=bj), state_dir=state)[0] is False
         assert should_run("reminder", d, now=datetime(2026, 12, 4, 12, 0, tzinfo=bj), state_dir=state)[0] is True
+        assert should_run("reminder", d, now=datetime(2026, 12, 4, 13, 59, tzinfo=bj), state_dir=state)[0] is True
+        assert should_run("reminder", d, now=datetime(2026, 12, 4, 14, 1, tzinfo=bj), state_dir=state)[0] is False
 
         # 幂等标记：本周已发过 → 同日再跑（哪怕在窗口内）也跳过
         marker = reminder_state_path(state)
@@ -134,6 +136,41 @@ def test_gate_report():
     print("✅ schedule_gate report")
 
 
+def test_gate_report_window():
+    """报告发送时间窗：挡住延迟到凌晨/上午的 run（2026-12-11 W50 凌晨 4:24 推送回归）。
+
+    事故事实：cron 北京 13:17 的 run 被 GitHub 推迟 15.4h，落在 12-11 04:24。
+    旧门控只看「今天 >= 最后工作日 + sidecar 不存在」，于是放行，推送整群，
+    且产物缺当天全部工时（报告自述「数据截至周四」）。
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        reports = Path(tmp)
+        bj = ZoneInfo("Asia/Shanghai")
+        d = date(2026, 9, 24)  # W39 周四，本周最后工作日（9/25 起中秋放假）
+
+        def run_at(h, m, day=d):
+            return should_run("report", day, reports, now=datetime(day.year, day.month, day.day, h, m, tzinfo=bj))[0]
+
+        # 窗口 13:00–23:00
+        assert run_at(4, 24) is False   # 事故复现：凌晨到达
+        assert run_at(8, 0) is False    # 周五上午同样会生成缺当天工时的残报告
+        assert run_at(12, 59) is False
+        assert run_at(13, 0) is True
+        assert run_at(13, 38) is True
+        assert run_at(22, 34) is True   # 实测常见延迟带，不能拦
+        assert run_at(23, 0) is True
+        assert run_at(23, 30) is False
+
+        # now 省略时不做窗口校验（向后兼容 --date 手查 / 既有调用）
+        assert should_run("report", d, reports)[0] is True
+
+        # 已生成优先于窗口：周末上午补跑也跳过
+        (reports / "report_20260925.json").write_text("{}")
+        assert should_run("report", d, reports)[0] is False
+        assert run_at(14, 0) is False
+    print("✅ schedule_gate report 时间窗")
+
+
 # 模拟 CI gate job 的环境：除标准库外只装了 pyyaml（2026-09 曾因 src/__init__ 拉起 pandas 而连续 4 周崩溃）
 _GATE_ONLY_DEPS = r'''
 import importlib.abc, runpy, sys
@@ -150,6 +187,30 @@ sys.meta_path.insert(0, _OnlyGateDeps())
 sys.argv = ["schedule_gate.py"] + sys.argv[1:]
 runpy.run_path("schedule_gate.py", run_name="__main__")
 '''
+
+
+def test_gate_cli_at_flag():
+    """CLI：--date 单独用跳过时间窗（只查日期/节假日），--date + --at 才模拟时刻。"""
+    def run(*args):
+        return subprocess.run(
+            [sys.executable, "schedule_gate.py", *args],
+            cwd=ROOT, capture_output=True, text=True,
+            env={k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"},
+        )
+
+    # 只给日期 → 不看窗口，2026-12-11 是最后工作日、无 sidecar → 放行
+    r = run("report", "--date", "2026-12-11")
+    assert r.returncode == 0 and "✅" in r.stdout, r.stdout + r.stderr
+    # 模拟凌晨 → 被窗口拦下（复现 2026-12-11 W50 事故）
+    r = run("report", "--date", "2026-12-11", "--at", "04:24")
+    assert r.returncode == 0 and "不在报告窗口" in r.stdout, r.stdout + r.stderr
+    # 模拟窗口内 → 放行
+    r = run("report", "--date", "2026-12-11", "--at", "13:38")
+    assert r.returncode == 0 and "✅" in r.stdout, r.stdout + r.stderr
+    # --at 单独用应报错
+    r = run("report", "--at", "10:00")
+    assert r.returncode != 0
+    print("✅ schedule_gate CLI --at")
 
 
 def test_gate_runs_with_only_pyyaml():
@@ -171,5 +232,7 @@ if __name__ == "__main__":
     test_gate_reminder()
     test_gate_reminder_window_and_marker()
     test_gate_report()
+    test_gate_report_window()
+    test_gate_cli_at_flag()
     test_gate_runs_with_only_pyyaml()
     print("\n全部通过")

@@ -23,9 +23,19 @@ REPORTS_DIR = ROOT / "reports"
 STATE_DIR = ROOT / "state"
 BEIJING = ZoneInfo("Asia/Shanghai")
 
-# 提醒只在北京时间这个窗口内发送。cron 是 UTC 00:00（北京 08:00），GitHub schedule
+# 提醒只在北京时间这个窗口内发送。cron 是 UTC 00:17（北京 08:17），GitHub schedule
 # 会偶发延迟十几小时，迟到到下午才跑的 run 发「中午 12:00 前」的提醒已无意义。
-REMINDER_WINDOW = (time(5, 0), time(12, 0))
+# 上界 14:00：实测多数 run 落在 12:58–15:43，12:00 太窄会把本该送达的提醒静默吃掉。
+REMINDER_WINDOW = (time(5, 0), time(14, 0))
+
+# 周报只在「本周最后工作日的 13:00 之后」发送。cron 是 UTC 05:17（北京 13:17），
+# GitHub schedule 实测延迟 +0.6h ~ +23.4h，曾把一次周五的生成推到北京 04:24
+# （2026-12-11 W50），凌晨推送整群 + 产物缺当天全部工时。
+# 下界必须 >= 13:00：门控的「今天 == 最后工作日」条件从北京 08:00 就成立，
+# 下界更低会放行周五上午的 run，照样生成缺当天工时的残报告。
+# 上界 23:00 而不是 22:00：近 14 次真实到达有 4 次落在 21:44–22:34，
+# 22:00 会把这批正常送达的 run 推到次日。
+REPORT_WINDOW = (time(13, 0), time(23, 0))
 
 
 def sidecar_path_for(d: date) -> Path:
@@ -61,13 +71,15 @@ def should_run(
 ) -> tuple:
     """返回 (bool, 原因)。
 
-    reminder: 今天 == 本周最后工作日, 且本周尚未提醒过, 且运行时刻在北京 05:00–12:00 窗口内
+    reminder: 今天 == 本周最后工作日, 且本周尚未提醒过, 且运行时刻在北京 05:00–14:00 窗口内
               —— 防止 GitHub schedule 延迟跨午夜后, 两个 cron 日的 run 落在同一个北京日期
               各发一条（2026-12-04 W49 踩坑）
-    report:   今天 >= 本周最后工作日 (同一 ISO 周内) 且本周 sidecar 尚未生成
-              —— cron 延迟跨过午夜也能补跑, 已生成则跳过, 失败则次日自动重试
+    report:   今天 >= 本周最后工作日 (同一 ISO 周内) 且本周 sidecar 尚未生成, 且运行时刻
+              在北京 13:00–23:00 窗口内 —— cron 延迟跨过午夜也能补跑, 已生成则跳过,
+              失败则次日自动重试; 窗口挡住延迟到凌晨/上午的 run, 否则会推送整群
+              并生成缺当天工时的残报告（2026-12-11 W50 踩坑）
 
-    now: 传入时额外校验提醒发送时间窗（CLI / CI 传真实时刻；单元测试可省略）
+    now: 传入时额外校验发送时间窗（CLI / CI 传真实时刻；单元测试可省略）
     """
     last_workday = get_helper().get_last_workday_of_week(today)
     if last_workday is None:
@@ -93,6 +105,14 @@ def should_run(
         sidecar = reports_dir / sidecar_path_for(today).name
         if sidecar.exists():
             return False, f"本周周报已生成（{sidecar.name}），跳过"
+        if now is not None:
+            start, end = REPORT_WINDOW
+            if not (start <= now.time() <= end):
+                return False, (
+                    f"运行时刻 {now.strftime('%H:%M')} 不在报告窗口 "
+                    f"{start.strftime('%H:%M')}–{end.strftime('%H:%M')}（北京时间）内，跳过"
+                    "（次日同周内自动补跑）"
+                )
         return True, f"{today} 已到本周最后工作日（{last_workday}）且周报未生成，运行"
 
     raise ValueError(f"未知任务: {task}")
@@ -103,18 +123,32 @@ def main() -> None:
     parser.add_argument("task", choices=["reminder", "report"])
     parser.add_argument("--date", help="覆盖今天日期（测试用）, YYYY-MM-DD")
     parser.add_argument(
+        "--at",
+        help="配合 --date 模拟运行时刻 HH:MM（北京时间）。不传则 --date 模式跳过时间窗校验，"
+        "只看日期/节假日判定；CI 永远用真实时刻",
+    )
+    parser.add_argument(
         "--mark-sent",
         action="store_true",
-        help="提醒发送成功后调用：写入本周已提醒标记（state/reminder_YYYYWW.json）",
+        help="提醒发送成功后调用：写入本周已提醒标记（state/reminder_sent.json，单文件覆盖写）",
     )
     args = parser.parse_args()
 
     now = datetime.now(BEIJING)
-    today = (
-        datetime.strptime(args.date, "%Y-%m-%d").date()
-        if args.date
-        else now.date()
-    )
+    check_now = now  # 传给 should_run 的时刻；--date 且未给 --at 时为 None（跳过时间窗）
+
+    if args.at and not args.date:
+        parser.error("--at 需要配合 --date 使用")
+
+    if args.date:
+        today = datetime.strptime(args.date, "%Y-%m-%d").date()
+        check_now = (
+            datetime.combine(today, datetime.strptime(args.at, "%H:%M").time(), tzinfo=BEIJING)
+            if args.at
+            else None
+        )
+    else:
+        today = now.date()
 
     if args.mark_sent:
         if args.task != "reminder":
@@ -137,7 +171,7 @@ def main() -> None:
         print(f"📝 已记录本周提醒标记: {marker.relative_to(ROOT)}（{iso_week_key(today)}）")
         return
 
-    run, reason = should_run(args.task, today, now=now)
+    run, reason = should_run(args.task, today, now=check_now)
     print(f"{'✅' if run else '⏭️'} [{args.task}] {reason}")
 
     github_output = os.getenv("GITHUB_OUTPUT")

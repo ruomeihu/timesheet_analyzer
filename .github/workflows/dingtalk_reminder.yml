@@ -2,13 +2,14 @@ name: Dingtalk Friday Reminder
 
 on:
   schedule:
-    # 每天 UTC 00:00 = 北京时间 08:00 触发（提前 1h 抵消 GitHub schedule 延迟，使提醒在 9:00 前送达），
-    # 由 schedule_gate.py 判定今天是否为「本周最后工作日」（考虑法定节假日与调休）
-    - cron: '0 0 * * *'
+    # 每天 UTC 00:17 = 北京时间 08:17 触发（非整点，社区经验上延迟略小），
+    # 由 schedule_gate.py 判定今天是否为「本周最后工作日」（考虑法定节假日与调休），
+    # 且运行时刻落在北京 05:00–14:00 提醒窗口内、本周尚未提醒过
+    - cron: '17 0 * * *'
   workflow_dispatch:       # 支持手动触发（跳过门控）
 
 permissions:
-  contents: write          # 发送成功后提交 state/reminder_YYYYWW.json（本周已提醒标记）
+  contents: write          # 发送成功后提交 state/reminder_sent.json（本周已提醒标记）
 
 # 串行化：两个 run 并发时，后一个会在前一个推完标记后再跑门控，不会重复发送
 concurrency:

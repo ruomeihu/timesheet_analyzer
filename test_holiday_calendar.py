@@ -21,7 +21,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from unittest.mock import patch
@@ -190,7 +190,18 @@ runpy.run_path("schedule_gate.py", run_name="__main__")
 
 
 def test_gate_cli_at_flag():
-    """CLI：--date 单独用跳过时间窗（只查日期/节假日），--date + --at 才模拟时刻。"""
+    """CLI：--date 单独用跳过时间窗（只查日期/节假日），--date + --at 才模拟时刻。
+
+    ⚠️ 用「未来的周五」而不是固定日期：CLI 读的是仓库真实 reports/，
+    选中的周一旦已有 sidecar（如已提交的 report_20261211.json），
+    「已生成则跳过」会先于窗口判定命中，断言跟仓库内容耦合。
+    """
+    from src.week import monday_of, report_artifact_date
+
+    future_friday = report_artifact_date(monday_of(date.today()) + timedelta(weeks=52))
+    d = future_friday.isoformat()
+    assert not (ROOT / "reports" / f"report_{future_friday:%Y%m%d}.json").exists()
+
     def run(*args):
         return subprocess.run(
             [sys.executable, "schedule_gate.py", *args],
@@ -198,14 +209,14 @@ def test_gate_cli_at_flag():
             env={k: v for k, v in os.environ.items() if k != "GITHUB_OUTPUT"},
         )
 
-    # 只给日期 → 不看窗口，2026-12-11 是最后工作日、无 sidecar → 放行
-    r = run("report", "--date", "2026-12-11")
+    # 只给日期 → 不看窗口，无 sidecar → 放行
+    r = run("report", "--date", d)
     assert r.returncode == 0 and "✅" in r.stdout, r.stdout + r.stderr
     # 模拟凌晨 → 被窗口拦下（复现 2026-12-11 W50 事故）
-    r = run("report", "--date", "2026-12-11", "--at", "04:24")
+    r = run("report", "--date", d, "--at", "04:24")
     assert r.returncode == 0 and "不在报告窗口" in r.stdout, r.stdout + r.stderr
     # 模拟窗口内 → 放行
-    r = run("report", "--date", "2026-12-11", "--at", "13:38")
+    r = run("report", "--date", d, "--at", "13:38")
     assert r.returncode == 0 and "✅" in r.stdout, r.stdout + r.stderr
     # --at 单独用应报错
     r = run("report", "--at", "10:00")
